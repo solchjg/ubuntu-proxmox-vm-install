@@ -77,8 +77,12 @@ If a client can't connect:
 - Run **Modify > rerun setup steps > Remote desktop diagnostics**. It prints
   the service state, the port, the firewall and the service's log, and the
   output goes to the script's log.
+- If the service log says *Credentials are not set, denying client*, the RDP
+  credentials are missing: run **Set up remote desktop again** in Modify, or
+  in the VM run `sudo grdctl --system rdp set-credentials sadmin` (it asks
+  for the password) and `sudo systemctl restart gnome-remote-desktop`.
 - Remote login only works while no one is logged in to the VM's desktop at
-  the console: log out there first.
+  the console: log out there first. The diagnostics list such sessions.
 - After you log in at the login screen, GNOME hands the connection over to
   your session with an RDP *server redirection*; the client has to follow it
   and reconnect. In Remmina, leave the security protocol on *Automatic
@@ -133,7 +137,7 @@ Ctrl+C, or answering *n* when asked to keep waiting, asks `Delete VM <id> and al
 
 - The VM needs internet access (DHCP) on the chosen bridge.
 - The c-nergy installer officially lists standard Ubuntu 22.04 to 25.x. It may complain about Lubuntu, Kubuntu or 26.04, which is why the xrdp step does not stop the script when it fails.
-- The RDP password for GNOME Remote Desktop (Ubuntu) is passed to `grdctl` on its stdin, inside the guest, so it never appears on a command line.
+- The RDP password for GNOME Remote Desktop (Ubuntu) is passed to `grdctl` on its stdin, inside the guest. The script then checks that the credentials were really stored; where the stdin form stores nothing (seen on Ubuntu 26.04, where every client then got "Credentials are not set"), it passes them as `grdctl` arguments instead, so for that moment they are visible in the guest's process list.
 - If you choose not to start the VM, cloud-init still runs when you start it later, but the desktop, nala, SSH and remote desktop steps are skipped.
 
 ## Next step: Claude Code

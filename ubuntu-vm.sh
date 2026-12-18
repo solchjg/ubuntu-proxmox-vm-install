@@ -988,7 +988,8 @@ if [ ! -s "\$D/tls.key" ] || [ ! -s "\$D/tls.crt" ]; then
 fi
 grdctl --system rdp set-tls-key "\$D/tls.key"
 grdctl --system rdp set-tls-cert "\$D/tls.crt"
-printf '%s\n%s\n' "\$VM_USER" "\$P" | grdctl --system rdp set-credentials
+${GRD_SET_CREDENTIALS_FN}
+grd_set_credentials "\$VM_USER" "\$P"
 grdctl --system rdp enable
 systemctl enable gnome-remote-desktop.service
 systemctl restart gnome-remote-desktop.service
@@ -1012,6 +1013,32 @@ fi
 EOF
 }
 
+# Guest-side helper, pasted into the guest scripts that set the RDP credentials.
+GRD_SET_CREDENTIALS_FN="$(cat <<'FN'
+# Store GNOME Remote Desktop's RDP credentials (user $1, password $2) and
+# check the daemon's store really has them: on some systems the stdin form
+# stores nothing, and then every client gets "Credentials are not set". The
+# check compares inside variables, so the password is never printed.
+grd_set_credentials() {
+  local u="$1" p="$2" got_u got_p
+  grd_creds() { grdctl --system status --show-credentials 2>/dev/null | sed -n "s/^[[:space:]]*$1: //p"; }
+  printf '%s\n%s\n' "$u" "$p" | grdctl --system rdp set-credentials >/dev/null 2>&1 || true
+  got_u="$(grd_creds Username)"; got_p="$(grd_creds Password)"
+  if [ "$got_u" != "$u" ] || [ "$got_p" != "$p" ]; then
+    echo "The RDP credentials were not stored from stdin; setting them as arguments instead."
+    grdctl --system rdp set-credentials "$u" "$p" >/dev/null
+    got_u="$(grd_creds Username)"; got_p="$(grd_creds Password)"
+  fi
+  if [ "$got_u" != "$u" ] || [ "$got_p" != "$p" ]; then
+    echo "Could not store the RDP credentials."
+    return 1
+  fi
+  echo "RDP credentials stored for user $u."
+  systemctl restart gnome-remote-desktop.service
+}
+FN
+)"
+
 # Show the remote desktop's state inside the guest: service, port 3389,
 # firewall, sessions and its recent log. Never shows the RDP password.
 check_rdp() {
@@ -1020,6 +1047,12 @@ check_rdp() {
   if [[ "$RDP_KIND" == grd ]]; then
     guest_run "Remote desktop diagnostics (GNOME Remote Desktop)" <<'EOF' || true
 echo "== grdctl --system status"; grdctl --system status 2>&1
+echo "== RDP credentials (the password is not shown)"
+grdctl --system status --show-credentials 2>/dev/null | awk -F': ' '
+  /^[[:space:]]*Username:/ {u=$2} /^[[:space:]]*Password:/ {p=$2}
+  END {print "  user: " (u == "" || u == "(empty)" ? "NOT SET" : u); print "  password: " (p == "" || p == "(empty)" ? "NOT SET" : "set")}'
+echo "== console sessions (remote login needs nobody logged in at the console)"
+loginctl list-sessions --no-legend 2>/dev/null | awk '$4 == "seat0" {print "  " $3 " is logged in at the console (" $7 "): log out there before connecting"; n++} END {if (!n) print "  none"}' 
 echo "== service"; systemctl status gnome-remote-desktop.service --no-pager -l 2>&1 | head -n 15
 echo "== login screen"; systemctl is-active display-manager.service 2>&1
 echo "== port 3389"; ss -ltnp 2>/dev/null | grep -E ':3389 ' || echo "nothing listening on port 3389"
@@ -1363,7 +1396,8 @@ EOF
           guest_run "Updating the RDP password" <<EOF || true
 set -e
 P=$(printf '%q' "$PASSWORD_RESULT")
-printf '%s\n%s\n' ${VM_USER} "\$P" | grdctl --system rdp set-credentials
+${GRD_SET_CREDENTIALS_FN}
+grd_set_credentials ${VM_USER} "\$P"
 EOF
         fi
         ;;
