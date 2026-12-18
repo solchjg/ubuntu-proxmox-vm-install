@@ -109,7 +109,9 @@ SSH_PUBKEY=""
 PERMIT_ROOT="no"
 ROOT_PW=""                # optional root password; must differ from VM_PASSWORD
 XRDP_FLAGS=""             # c-nergy switches: -s sound redirection, -l custom login screen
-INSTALL_BROWSERS="no"     # replace Firefox snap with Mozilla deb, remove snapd, add Brave
+FIREFOX_DEB="no"          # replace the Firefox snap with Mozilla's .deb
+REMOVE_SNAP="no"          # remove every snap and snapd, and block snapd from coming back
+INSTALL_BRAVE="no"        # Brave + Brave Origin
 SHOTS=()                  # screenshots taken in this run (for upload)
 GH_CONF_DIR="/root/.config/ubuntu-vm"    # upload settings (repo + token), root only
 
@@ -585,10 +587,21 @@ ask_ssh_and_root() {
 
 ask_xrdp_and_browsers() {
   ask_rdp_options
-  [[ "$FLAVOR" != ubuntu ]] || echo " On Ubuntu, removing snap also removes the App Center and the other snaps."
-  if ask_yn "Replace the Firefox snap with Mozilla's Firefox, remove snap, and install Brave + Brave Origin?" n; then
-    INSTALL_BROWSERS="yes"
+  ask_snap_and_browsers
+}
+
+# Three separate choices: Firefox from Mozilla, snap removed entirely, Brave.
+# Removing snap removes the Firefox snap too, so it brings Mozilla's Firefox.
+ask_snap_and_browsers() {
+  FIREFOX_DEB="no"; REMOVE_SNAP="no"; INSTALL_BRAVE="no"
+  echo " Snap removal takes out every snap and snapd itself, and blocks snapd from coming back."
+  [[ "$FLAVOR" != ubuntu ]] || echo " On Ubuntu that includes the App Center and the firmware updater."
+  if ask_yn "Remove snap completely (Firefox then comes from Mozilla's APT repository)?" n; then
+    REMOVE_SNAP="yes"; FIREFOX_DEB="yes"
+  elif ask_yn "Replace only the Firefox snap with Firefox from Mozilla's APT repository (snap stays)?" n; then
+    FIREFOX_DEB="yes"
   fi
+  if ask_yn "Install Brave + Brave Origin?" n; then INSTALL_BRAVE="yes"; fi
 }
 
 # xrdp flags on Lubuntu and Kubuntu. GNOME Remote Desktop (Ubuntu) has none to ask.
@@ -841,14 +854,22 @@ post_install() {
   configure_ssh
   enable_agent
   install_remote_desktop "$VM_PASSWORD" || msg_warn "Remote desktop setup failed; see ${GUEST_LOG} in the VM. Continuing."
-  if [[ "$INSTALL_BROWSERS" == "yes" ]]; then
-    install_browsers
-  fi
+  install_browsers
 }
 
+# Firefox, snap and Brave, as chosen. Firefox goes first: removing snap would
+# otherwise leave no browser.
 install_browsers() {
-  replace_firefox_snap || msg_warn "Firefox/snap replacement failed; see ${GUEST_LOG} in the VM. Continuing."
-  install_brave || msg_warn "Brave install failed; see ${GUEST_LOG} in the VM. Continuing."
+  if [[ "$FIREFOX_DEB" == yes ]]; then
+    install_firefox_deb || msg_warn "Installing Firefox from Mozilla failed; see ${GUEST_LOG} in the VM. Continuing."
+  fi
+  if [[ "$REMOVE_SNAP" == yes ]]; then
+    remove_snap || msg_warn "Removing snap failed; see ${GUEST_LOG} in the VM. Continuing."
+  fi
+  if [[ "$INSTALL_BRAVE" == yes ]]; then
+    install_brave || msg_warn "Brave install failed; see ${GUEST_LOG} in the VM. Continuing."
+  fi
+  return 0
 }
 
 install_desktop() {
@@ -981,7 +1002,40 @@ sleep-inactive-battery-type='nothing'
 OVR
 glib-compile-schemas /usr/share/glib-2.0/schemas
 grdctl --system status
+# It should be listening now; if not, show why.
+for i in 1 2 3 4 5 6 7 8 9 10; do ss -ltn | grep -q ':3389 ' && break; sleep 1; done
+if ! ss -ltn | grep -q ':3389 '; then
+  echo "Nothing is listening on port 3389. Service log:"
+  journalctl -u gnome-remote-desktop.service -b --no-pager | tail -n 30
+  exit 1
+fi
 EOF
+}
+
+# Show the remote desktop's state inside the guest: service, port 3389,
+# firewall, sessions and its recent log. Never shows the RDP password.
+check_rdp() {
+  local v="$VERBOSE"
+  VERBOSE="yes"   # guest_run prints the output only in verbose mode
+  if [[ "$RDP_KIND" == grd ]]; then
+    guest_run "Remote desktop diagnostics (GNOME Remote Desktop)" <<'EOF' || true
+echo "== grdctl --system status"; grdctl --system status 2>&1
+echo "== service"; systemctl status gnome-remote-desktop.service --no-pager -l 2>&1 | head -n 15
+echo "== login screen"; systemctl is-active display-manager.service 2>&1
+echo "== port 3389"; ss -ltnp 2>/dev/null | grep -E ':3389 ' || echo "nothing listening on port 3389"
+echo "== firewall"; ufw status 2>/dev/null || echo "ufw not installed"
+echo "== sessions"; loginctl list-sessions --no-legend 2>&1
+echo "== log"; journalctl -u gnome-remote-desktop.service -b --no-pager 2>&1 | tail -n 40
+EOF
+  else
+    guest_run "Remote desktop diagnostics (xrdp)" <<'EOF' || true
+echo "== services"; systemctl is-active xrdp.service xrdp-sesman.service 2>&1
+echo "== port 3389"; ss -ltnp 2>/dev/null | grep -E ':3389 ' || echo "nothing listening on port 3389"
+echo "== firewall"; ufw status 2>/dev/null || echo "ufw not installed"
+echo "== log"; journalctl -u xrdp.service -u xrdp-sesman.service -b --no-pager 2>&1 | tail -n 40
+EOF
+  fi
+  VERBOSE="$v"
 }
 
 install_xrdp() {
@@ -1017,27 +1071,22 @@ EOF
 # Remove the Firefox snap and snapd, and install Firefox from Mozilla's own
 # APT repository instead (pinned so Ubuntu's snap-installing transitional
 # package and snapd never come back).
-replace_firefox_snap() {
-  guest_run "Replacing the Firefox snap with Mozilla's Firefox .deb and removing snap" <<EOF
+install_firefox_deb() {
+  guest_run "Installing Firefox from Mozilla's APT repository (replacing the snap)" <<EOF
 set -e
 exec > >(tee -a ${GUEST_LOG}) 2>&1
-# Keep the desktop metapackage installed when firefox/snapd change below.
+# Keep the desktop metapackage installed when firefox changes below.
 apt-mark manual ${DESKTOP_PKG} >/dev/null 2>&1 || true
 
 if command -v snap >/dev/null 2>&1; then
   snap remove --purge firefox || true
 fi
 
-# Block Ubuntu's firefox transitional package (it installs the snap) and snapd.
+# Block Ubuntu's firefox transitional package (it installs the snap).
 cat >/etc/apt/preferences.d/firefox-no-snap <<'PIN'
 Package: firefox*
 Pin: release o=Ubuntu
 Pin-Priority: -1
-PIN
-cat >/etc/apt/preferences.d/no-snapd <<'PIN'
-Package: snapd
-Pin: release a=*
-Pin-Priority: -10
 PIN
 
 # Mozilla's repository, preferred over everything else for its packages.
@@ -1054,9 +1103,41 @@ PIN
 apt-get update
 # Ubuntu's transitional package has a higher version (epoch), hence downgrades.
 apt-get install -y --allow-downgrades firefox
-apt-get purge -y snapd
-rm -rf /snap /var/snap /var/lib/snapd /home/*/snap /root/snap
 apt-cache policy firefox | head -n 3
+EOF
+}
+
+# Remove every snap, then snapd, its data and mounts, and pin snapd so no
+# package (ubuntu-desktop recommends it) brings it back. Snaps are removed
+# in rounds because a base or runtime can't go while an app still uses it.
+remove_snap() {
+  guest_run "Removing every snap and snapd" <<EOF
+set -e
+exec > >(tee -a ${GUEST_LOG}) 2>&1
+apt-mark manual ${DESKTOP_PKG} >/dev/null 2>&1 || true
+if command -v snap >/dev/null 2>&1; then
+  for round in 1 2 3 4 5 6; do
+    left="\$(snap list 2>/dev/null | awk 'NR > 1 && \$1 != "snapd" {print \$1}')"
+    [ -n "\$left" ] || break
+    echo "Round \$round: \$(echo \$left)"
+    for s in \$left; do snap remove --purge "\$s" || true; done
+  done
+  snap remove --purge snapd || true
+fi
+systemctl stop snapd.service snapd.socket snapd.seeded.service 2>/dev/null || true
+systemctl disable snapd.service snapd.socket snapd.seeded.service 2>/dev/null || true
+apt-get purge -y snapd || true
+# Leftover snap mounts, then the data.
+for m in \$(awk '\$2 ~ "^/snap/" {print \$2}' /proc/mounts | sort -r); do umount -l "\$m" || true; done
+rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /usr/lib/snapd /home/*/snap /root/snap
+cat >/etc/apt/preferences.d/no-snapd <<'PIN'
+Package: snapd
+Pin: release a=*
+Pin-Priority: -10
+PIN
+systemctl daemon-reload
+if dpkg -s snapd >/dev/null 2>&1; then echo "snapd is still installed"; exit 1; fi
+echo "snapd and every snap removed"
 EOF
 }
 
@@ -1120,6 +1201,13 @@ EOF
   else
     msg_warn "The display manager is not active; check the VM console."
   fi
+  if ! guest_run "Checking that remote desktop listens on port 3389" <<'EOF'
+for i in $(seq 1 30); do ss -ltn | grep -q ':3389 ' && exit 0; sleep 2; done
+exit 1
+EOF
+  then
+    msg_warn "Nothing listens on port 3389. Run the script again: Modify > rerun setup steps > Remote desktop diagnostics."
+  fi
 }
 
 # -----------------------------------------------------------------------------
@@ -1135,7 +1223,7 @@ shutdown_and_snapshot() {
 
   msg_info "Taking snapshot '${SNAPSHOT_NAME}'"
   qm snapshot "$VMID" "$SNAPSHOT_NAME" \
-    --description "Fresh ${DESKTOP_NAME} ${UBUNTU_SERIES} install: nala, upgrades, OpenSSH, qemu-guest-agent, $([[ "$RDP_KIND" == grd ]] && echo "GNOME Remote Desktop" || echo xrdp)$([[ "$INSTALL_BROWSERS" == yes ]] && echo ", Firefox (Mozilla deb), Brave, Brave Origin, no snap"). Created $(date '+%F %T')." >/dev/null
+    --description "Fresh ${DESKTOP_NAME} ${UBUNTU_SERIES} install: nala, upgrades, OpenSSH, qemu-guest-agent, $([[ "$RDP_KIND" == grd ]] && echo "GNOME Remote Desktop" || echo xrdp)$([[ "$FIREFOX_DEB" == yes ]] && echo ", Firefox (Mozilla deb)")$([[ "$REMOVE_SNAP" == yes ]] && echo ", no snap")$([[ "$INSTALL_BRAVE" == yes ]] && echo ", Brave, Brave Origin"). Created $(date '+%F %T')." >/dev/null
   msg_ok "Snapshot '${SNAPSHOT_NAME}' created"
 }
 
@@ -1248,12 +1336,13 @@ rerun_steps() {
   ensure_running || return 0
   while true; do
     echo
-    choose step "Run which setup step on VM ${VMID}?" 7 \
+    choose step "Run which setup step on VM ${VMID}?" 8 \
       upgrade "Update packages (nala upgrade)" \
       ssh "SSH options and root password (asks again)" \
       password "Change ${VM_USER}'s password" \
       xrdp "Set up remote desktop again ($([[ "$RDP_KIND" == grd ]] && echo "GNOME Remote Desktop" || echo xrdp))" \
-      browsers "Firefox from Mozilla, remove snap, Brave + Brave Origin" \
+      browsers "Firefox from Mozilla, remove snap completely, Brave + Brave Origin (asks each)" \
+      rdpcheck "Remote desktop diagnostics (status, port 3389, recent log)" \
       desktop "Reinstall ${DESKTOP_PKG}" \
       back "Back"
     case "$step" in
@@ -1286,7 +1375,8 @@ EOF
         else
           install_xrdp || msg_warn "xrdp install failed."
         fi ;;
-      browsers) install_browsers ;;
+      browsers) ask_snap_and_browsers; install_browsers ;;
+      rdpcheck) check_rdp ;;
       desktop) install_desktop || true ;;
       back) return 0 ;;
     esac
@@ -1564,10 +1654,11 @@ main() {
   echo -e " SSH:   key $([[ -n "$SSH_PUBKEY" ]] && echo yes || echo no), PermitRootLogin ${PERMIT_ROOT}"
   echo -e " Root:  password $([[ -n "$ROOT_PW" ]] && echo set || echo "not set")"
   if [[ "$RDP_KIND" == grd ]]; then
-    echo -e " RDP:   GNOME Remote Desktop   Display: ${DISPLAY_TYPE}   Browsers/no snap: ${INSTALL_BROWSERS}"
+    echo -e " RDP:   GNOME Remote Desktop   Display: ${DISPLAY_TYPE}"
   else
-    echo -e " xrdp:  flags '${XRDP_FLAGS:-none}'   Display: ${DISPLAY_TYPE}   Browsers/no snap: ${INSTALL_BROWSERS}"
+    echo -e " xrdp:  flags '${XRDP_FLAGS:-none}'   Display: ${DISPLAY_TYPE}"
   fi
+  echo -e " Apps:  Firefox from Mozilla ${FIREFOX_DEB}, remove snap ${REMOVE_SNAP}, Brave ${INSTALL_BRAVE}"
   echo
 
   create_vm
