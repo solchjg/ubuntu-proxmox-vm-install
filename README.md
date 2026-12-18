@@ -35,7 +35,7 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
 4. **Settings.** Plain terminal prompts: the default is shown in brackets and Enter keeps it. The first question is whether to create a new VM or modify an existing one (see below). For a new VM, first choose the desktop, **Lubuntu** (LXQt, the default), **Kubuntu** (KDE Plasma, about 2 GB more RAM in use) or **Ubuntu** (GNOME, about 2 GB more RAM in use), then *default* or *advanced*.
    - Defaults: q35, UEFI, VirtIO-GPU display, 30 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Both modes ask whether to use a preset MAC address.
    - Advanced: VM ID, machine type, firmware, disk size, cache, storage, hostname, CPU model, cores, RAM, bridge, MAC, VLAN, MTU, display (VirtIO-GPU, Standard VGA or SPICE), keyboard, verbose mode and start VM.
-   - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and whether to replace the Firefox snap and install Brave (off by default).
+   - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and three separate choices, all off by default: remove snap completely, replace only the Firefox snap, and install Brave.
 5. **Create and first boot.** Imports the cloud image as the VM disk, grows it to the chosen size and attaches a cloud-init drive. On first boot, cloud-init creates `sadmin` and installs `qemu-guest-agent` and `openssh-server`. The script prints a status line every 30 seconds until the guest agent answers, usually within 2 to 5 minutes. If nothing has happened after 15 minutes, it saves a screenshot and asks whether to keep waiting.
 6. **Post-install** (through `qm guest exec`, as root in the guest). Each step shows a live line with the elapsed time and the latest line of the guest's log, so you can see it's still working, plus its total time when it finishes:
    - install `ubuntu-desktop`, `lubuntu-desktop` or `kubuntu-desktop` (the same package set the ISO installs, about 1 to 3 GB of downloads) and make the graphical login the default. Kubuntu 26.04 logs in to Wayland only, so the Kubuntu flavor also installs `plasma-session-x11`, the X11 session xrdp needs
@@ -44,7 +44,8 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
    - remote desktop (RDP, port 3389). If this step fails, the script warns you and carries on.
      - Lubuntu and Kubuntu: download the newest `xrdp-installer-X.Y.zip` from c-nergy.be (1.6 is the fallback) and run it as sadmin. sadmin gets passwordless sudo only for this step, and it is removed afterwards.
      - Ubuntu: GNOME Remote Desktop in *remote login* mode (see [Ubuntu and remote desktop](#ubuntu-and-remote-desktop)). Ubuntu 26.04's GNOME runs on Wayland only, with no X11 session left for xrdp.
-   - only if you chose it: remove the Firefox snap and snapd (on Ubuntu this also removes the App Center and the other snaps), and install Firefox from Mozilla's APT repository (`packages.mozilla.org`, pinned to priority 1000). APT pins block Ubuntu's snap-installing `firefox` package and snapd from coming back.
+   - only if you chose it: replace the Firefox snap with Firefox from Mozilla's APT repository (`packages.mozilla.org`, pinned to priority 1000). An APT pin blocks Ubuntu's snap-installing `firefox` package from coming back.
+   - only if you chose it: **remove snap completely.** Every snap is removed (in rounds, apps before the runtimes and bases they use), then snapd is stopped and purged, leftover snap mounts are unmounted, and `/snap`, `/var/snap`, `/var/lib/snapd`, `/var/cache/snapd` and each user's `~/snap` are deleted. An APT pin keeps snapd from coming back (`ubuntu-desktop` recommends it). On Ubuntu this also removes the App Center and the firmware updater. Choosing this also replaces Firefox as above, so there is still a browser.
    - only if you chose it: install Brave (`curl -fsS https://dl.brave.com/install.sh | sh`) and Brave Origin (the same script with `FLAVOR=origin`)
    - if the browser or snap steps fail, the script warns you and carries on
 7. **Finalize.** Disables cloud-init, switches networking to NetworkManager (as on a normal desktop install), removes the cloud-init drive and the config snippet, reboots once and checks that the graphical login (SDDM, or GDM on Ubuntu) is running and SSH answers.
@@ -69,6 +70,20 @@ There are reports of Windows' built-in client (`mstsc`) failing to connect to
 GNOME Remote Desktop's remote login on recent Ubuntu releases. If it fails for
 you, use Remmina or FreeRDP.
 
+If a client can't connect:
+
+- After the remote desktop step, and again after the reboot, the script checks
+  that something listens on port 3389 and warns if not.
+- Run **Modify > rerun setup steps > Remote desktop diagnostics**. It prints
+  the service state, the port, the firewall and the service's log, and the
+  output goes to the script's log.
+- Remote login only works while no one is logged in to the VM's desktop at
+  the console: log out there first.
+- After you log in at the login screen, GNOME hands the connection over to
+  your session with an RDP *server redirection*; the client has to follow it
+  and reconnect. In Remmina, leave the security protocol on *Automatic
+  negotiation*.
+
 ## Preset MAC address
 
 If you choose a preset MAC, the script checks that it is a valid unicast address (`AA:BB:CC:DD:EE:FF`, dashes are accepted). It refuses one that another VM or container in the cluster already uses, and warns and asks again if the address is currently active on your network.
@@ -79,7 +94,7 @@ Run the script again and choose **Modify an existing VM**. It lists the VMs it c
 
 - change RAM, CPU cores, MAC address (same checks as above) or display. If the VM is running, the change applies after its next full stop and start.
 - grow the disk. It can't shrink, and the root partition grows on the next boot.
-- rerun setup steps through the guest agent: `nala upgrade`, SSH options and root password, change sadmin's password, set up remote desktop again, the Firefox/snap/Brave step, or reinstall the VM's desktop package. The VM is started if needed.
+- rerun setup steps through the guest agent: `nala upgrade`, SSH options and root password, change sadmin's password, set up remote desktop again, the Firefox, snap removal and Brave choices (asked again one by one), remote desktop diagnostics (service state, whether port 3389 is listening, firewall and the service's recent log; it never shows the RDP password), or reinstall the VM's desktop package. The VM is started if needed.
 - roll back to a snapshot (asks for confirmation) or take a new one.
 
 The modify mode never offers to delete the VM.
