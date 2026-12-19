@@ -33,7 +33,7 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
 2. **Cloud image.** Downloads `ubuntu-26.04-server-cloudimg-amd64.img` into `/var/lib/vz/template/cache/` and verifies its SHA256. A cached copy is reused if it still matches the newest release; otherwise it is replaced.
 3. **Snippets storage.** cloud-init reads its config from a storage with the *snippets* content type. If no storage has it, the script offers to enable snippets on `local`.
 4. **Settings.** Plain terminal prompts: the default is shown in brackets and Enter keeps it. The first question is whether to create a new VM or modify an existing one (see below). For a new VM, first choose the desktop, **Lubuntu** (LXQt, the default), **Kubuntu** (KDE Plasma, about 2 GB more RAM in use) or **Ubuntu** (GNOME, about 2 GB more RAM in use), then *default* or *advanced*.
-   - Defaults: q35, UEFI, VirtIO-GPU display, 30 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Both modes ask whether to use a preset MAC address.
+   - Defaults: q35, UEFI, VirtIO-GPU display, 30 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Default mode asks for the VM ID (the next free one is preselected; type another to use it), the RAM size and whether to use a preset MAC address. After the first VM of a flavor, the defaults are that flavor's last settings (see [Saved defaults](#saved-defaults)).
    - Advanced: VM ID, machine type, firmware, disk size, cache, storage, hostname, CPU model, cores, RAM, bridge, MAC, VLAN, MTU, display (VirtIO-GPU, Standard VGA or SPICE), keyboard, verbose mode and start VM.
    - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and three separate choices, all off by default: remove snap completely, replace only the Firefox snap, and install Brave.
 5. **Create and first boot.** Imports the cloud image as the VM disk, grows it to the chosen size and attaches a cloud-init drive. On first boot, cloud-init creates `sadmin` and installs `qemu-guest-agent` and `openssh-server`. The script prints a status line every 30 seconds until the guest agent answers, usually within 2 to 5 minutes. If nothing has happened after 15 minutes, it saves a screenshot and asks whether to keep waiting.
@@ -87,6 +87,27 @@ If a client can't connect:
   your session with an RDP *server redirection*; the client has to follow it
   and reconnect. In Remmina, leave the security protocol on *Automatic
   negotiation*.
+
+## Saved defaults
+
+The script remembers your answers separately for each flavor (Ubuntu, Lubuntu
+and Kubuntu). The next time you create a VM of that flavor, they are the
+defaults: the summary before *default or advanced* shows them, and every
+prompt in advanced mode offers them in brackets. The setting you chose last
+time, default or advanced mode, is preselected too.
+
+Saved: machine type, firmware, disk size, cache and storage, hostname, CPU
+model and cores, RAM, bridge, VLAN, MTU, display, keyboard, verbose mode,
+start VM, the SSH key answer (the file path or the public key), the xrdp
+options, and the Firefox, snap and Brave choices.
+
+Never saved: passwords, the VM ID, the MAC address, `PermitRootLogin` and the
+root password choice.
+
+The files are `/root/.config/ubuntu-vm/defaults-<flavor>` (mode 600). They
+are written once you confirm the summary, just before the VM is created.
+Delete one to go back to the built-in defaults, or remove them all with
+**Uninstall > this script's files**.
 
 ## Preset MAC address
 
