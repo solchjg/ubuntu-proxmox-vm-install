@@ -112,6 +112,9 @@ XRDP_FLAGS=""             # c-nergy switches: -s sound redirection, -l custom lo
 FIREFOX_DEB="no"          # replace the Firefox snap with Mozilla's .deb
 REMOVE_SNAP="no"          # remove every snap and snapd, and block snapd from coming back
 INSTALL_BRAVE="no"        # Brave + Brave Origin
+SSH_KEY_SOURCE=""         # what was typed for the SSH key (a file path or the key); saved as a default
+SETTINGS_MODE="default"   # default or advanced; saved as a default
+DEFAULTS_LOADED=""        # path of the saved defaults in use, if any
 SHOTS=()                  # screenshots taken in this run (for upload)
 GH_CONF_DIR="/root/.config/ubuntu-vm"    # upload settings (repo + token), root only
 
@@ -392,9 +395,76 @@ choose() {
   done
 }
 
+#   choose_value VAR "Question" current_value value1 "label1" ...
+# Like choose, with the default given as a value (e.g. a saved setting)
+# instead of a number; the first option if the value isn't one of them.
+choose_value() {
+  local var="$1" question="$2" cur="$3" def=1 i=0 a
+  shift 3
+  local args=("$@")
+  for ((a = 0; a < ${#args[@]}; a += 2)); do
+    i=$((i + 1))
+    [[ "${args[a]}" == "$cur" ]] && def=$i
+  done
+  choose "$var" "$question" "$def" "${args[@]}"
+}
+
+# y or n for ask_yn from a yes/no setting.
+yn() { [[ "$1" == yes ]] && echo y || echo n; }
+
+# -----------------------------------------------------------------------------
+# Saved defaults: the answers of the last run for each flavor, in
+# ${GH_CONF_DIR}/defaults-<flavor> (root only). Never passwords, the VM ID,
+# the MAC address or the root login choices.
+# -----------------------------------------------------------------------------
+SAVED_KEYS=(SETTINGS_MODE MACHINE_TYPE BIOS DISK_SIZE DISK_CACHE STORAGE HN CPU_TYPE CORE_COUNT
+  RAM_SIZE BRG VLAN MTU DISPLAY_TYPE KEYBOARD VERBOSE START_VM SSH_KEY_SOURCE XRDP_FLAGS
+  FIREFOX_DEB REMOVE_SNAP INSTALL_BRAVE)
+
+defaults_file() { echo "${GH_CONF_DIR}/defaults-${1:-$FLAVOR}"; }
+
+# Read KEY=value lines; only the keys above are taken, and nothing is run.
+load_defaults() {
+  local f k v
+  f="$(defaults_file)"
+  [[ -r "$f" ]] || return 0
+  while IFS='=' read -r k v; do
+    [[ " ${SAVED_KEYS[*]} " == *" ${k} "* ]] || continue
+    printf -v "$k" '%s' "$v"
+  done <"$f"
+  DEFAULTS_LOADED="$f"
+}
+
+save_defaults() {
+  local f k
+  f="$(defaults_file)"
+  (
+    umask 077
+    mkdir -p "$GH_CONF_DIR"
+    for k in "${SAVED_KEYS[@]}"; do printf '%s=%s\n' "$k" "${!k//$'\n'/}"; done >"$f"
+  )
+  msg_ok "Saved these settings as the defaults for the next ${DESKTOP_NAME} VM (${f}; no passwords)"
+}
+
+# Ask for the VM ID: the next free one, or any unused ID.
+ask_vmid() {
+  while true; do
+    ask VMID "Virtual Machine ID" "$(get_valid_nextid)"
+    if [[ ! "$VMID" =~ ^[0-9]+$ ]]; then
+      echo " The ID must be a number."
+    elif [[ -e "/etc/pve/qemu-server/${VMID}.conf" || -e "/etc/pve/lxc/${VMID}.conf" ]] \
+      || ! pvesh get /cluster/nextid --vmid "$VMID" >/dev/null 2>&1; then
+      echo " ID ${VMID} is already in use."
+    else
+      break
+    fi
+  done
+}
+
 select_ram() {
   local choice
-  choose choice "Allocate RAM:" 2 4096 "4 GB" 8192 "8 GB" 12288 "12 GB" 16384 "16 GB" custom "Custom"
+  choose_value choice "Allocate RAM:" "$(case "$RAM_SIZE" in 4096|8192|12288|16384) echo "$RAM_SIZE" ;; *) echo custom ;; esac)" \
+    4096 "4 GB" 8192 "8 GB" 12288 "12 GB" 16384 "16 GB" custom "Custom"
   if [[ "$choice" == "custom" ]]; then
     while true; do
       ask choice "RAM in MiB" "$RAM_SIZE"
@@ -417,7 +487,7 @@ select_storage() {
 }
 
 default_settings() {
-  VMID="$(get_valid_nextid)"
+  ask_vmid
   # Fall back to the storage picker if local-lvm does not exist on this host.
   pvesm status -storage "$STORAGE" >/dev/null 2>&1 || select_storage
   select_ram
@@ -488,36 +558,27 @@ advanced_settings() {
   local v
   echo
   echo " ${BOLD}Advanced settings${CL} (press Enter to keep the value in brackets)"
-  while true; do
-    ask VMID "Virtual Machine ID" "$(get_valid_nextid)"
-    if [[ ! "$VMID" =~ ^[0-9]+$ ]]; then
-      echo " The ID must be a number."
-    elif [[ -e "/etc/pve/qemu-server/${VMID}.conf" || -e "/etc/pve/lxc/${VMID}.conf" ]]; then
-      echo " ID ${VMID} is already in use."
-    else
-      break
-    fi
-  done
-  choose MACHINE_TYPE "Machine type:" 1 q35 "Q35 (modern, PCIe)" i440fx "i440fx (legacy)"
-  choose BIOS "Firmware:" 1 ovmf "UEFI (OVMF)" seabios "Legacy BIOS (SeaBIOS)"
+  ask_vmid
+  choose_value MACHINE_TYPE "Machine type:" "$MACHINE_TYPE" q35 "Q35 (modern, PCIe)" i440fx "i440fx (legacy)"
+  choose_value BIOS "Firmware:" "$BIOS" ovmf "UEFI (OVMF)" seabios "Legacy BIOS (SeaBIOS)"
   ask_number DISK_SIZE "Disk size in GiB" "$DISK_SIZE" 15
-  choose DISK_CACHE "Disk cache:" 1 none "None" writethrough "Write through" writeback "Write back" directsync "Direct sync"
+  choose_value DISK_CACHE "Disk cache:" "$DISK_CACHE" none "None" writethrough "Write through" writeback "Write back" directsync "Direct sync"
   select_storage
   ask HN "Hostname" "$HN"
   HN="$(echo "${HN,,}" | tr -d ' ')"
-  choose CPU_TYPE "CPU model:" 1 x86-64-v2-AES "x86-64-v2-AES (Proxmox default)" host "host (best performance)" kvm64 "kvm64 (most compatible)"
+  choose_value CPU_TYPE "CPU model:" "$CPU_TYPE" x86-64-v2-AES "x86-64-v2-AES (Proxmox default)" host "host (best performance)" kvm64 "kvm64 (most compatible)"
   ask_number CORE_COUNT "CPU cores" "$CORE_COUNT" 1
   select_ram
   ask BRG "Bridge" "$BRG"
   ask_mac
-  ask v "VLAN tag (blank = none)" ""
+  ask v "VLAN tag (blank = none)" "${VLAN#,tag=}"
   VLAN="${v:+,tag=$v}"
-  ask v "Interface MTU (blank = default)" ""
+  ask v "Interface MTU (blank = default)" "${MTU#,mtu=}"
   MTU="${v:+,mtu=$v}"
-  choose DISPLAY_TYPE "Display:" 1 virtio "VirtIO-GPU" std "Standard VGA" qxl "SPICE (qxl)"
-  ask KEYBOARD "Console keyboard layout (blank = Proxmox default)" ""
-  if ask_yn "Verbose mode (show command output)?" n; then VERBOSE="yes"; fi
-  if ! ask_yn "Start the VM and run the full setup when it is created?" y; then START_VM="no"; fi
+  choose_value DISPLAY_TYPE "Display:" "$DISPLAY_TYPE" virtio "VirtIO-GPU" std "Standard VGA" qxl "SPICE (qxl)"
+  ask KEYBOARD "Console keyboard layout (blank = Proxmox default)" "$KEYBOARD"
+  if ask_yn "Verbose mode (show command output)?" "$(yn "$VERBOSE")"; then VERBOSE="yes"; else VERBOSE="no"; fi
+  if ask_yn "Start the VM and run the full setup when it is created?" "$(yn "$START_VM")"; then START_VM="yes"; else START_VM="no"; fi
   ask_yn "Ready to create the VM with these settings?" y || advanced_settings
 }
 
@@ -555,8 +616,9 @@ post_install_settings() {
 ask_ssh_and_root() {
   # Optional public key: a file path on this host, or the key pasted in.
   local key default_key
-  default_key="$(ls /root/.ssh/id_*.pub 2>/dev/null | head -n1 || true)"
+  default_key="${SSH_KEY_SOURCE:-$(ls /root/.ssh/id_*.pub 2>/dev/null | head -n1 || true)}"
   ask key "SSH public key file or pasted key (blank = skip)" "$default_key"
+  SSH_KEY_SOURCE="$key"
   if [[ -n "$key" && -f "$key" ]]; then
     SSH_PUBKEY="$(cat "$key")"
   elif [[ "$key" =~ ^(ssh-|ecdsa-|sk-) ]]; then
@@ -593,27 +655,29 @@ ask_xrdp_and_browsers() {
 # Three separate choices: Firefox from Mozilla, snap removed entirely, Brave.
 # Removing snap removes the Firefox snap too, so it brings Mozilla's Firefox.
 ask_snap_and_browsers() {
+  local was_ff="$FIREFOX_DEB" was_snap="$REMOVE_SNAP" was_brave="$INSTALL_BRAVE"
   FIREFOX_DEB="no"; REMOVE_SNAP="no"; INSTALL_BRAVE="no"
   echo " Snap removal takes out every snap and snapd itself, and blocks snapd from coming back."
   [[ "$FLAVOR" != ubuntu ]] || echo " On Ubuntu that includes the App Center and the firmware updater."
-  if ask_yn "Remove snap completely (Firefox then comes from Mozilla's APT repository)?" n; then
+  if ask_yn "Remove snap completely (Firefox then comes from Mozilla's APT repository)?" "$(yn "$was_snap")"; then
     REMOVE_SNAP="yes"; FIREFOX_DEB="yes"
-  elif ask_yn "Replace only the Firefox snap with Firefox from Mozilla's APT repository (snap stays)?" n; then
+  elif ask_yn "Replace only the Firefox snap with Firefox from Mozilla's APT repository (snap stays)?" "$(yn "$was_ff")"; then
     FIREFOX_DEB="yes"
   fi
-  if ask_yn "Install Brave + Brave Origin?" n; then INSTALL_BRAVE="yes"; fi
+  if ask_yn "Install Brave + Brave Origin?" "$(yn "$was_brave")"; then INSTALL_BRAVE="yes"; fi
 }
 
 # xrdp flags on Lubuntu and Kubuntu. GNOME Remote Desktop (Ubuntu) has none to ask.
 ask_rdp_options() {
+  local was="$XRDP_FLAGS"
   XRDP_FLAGS=""
   if [[ "$RDP_KIND" == grd ]]; then
     echo " Remote desktop: GNOME Remote Desktop (RDP on port 3389). Connect as '${VM_USER}' with"
     echo " ${VM_USER}'s password, then log in again at the Ubuntu login screen."
     return 0
   fi
-  if ask_yn "xrdp: enable sound redirection (-s)?" n; then XRDP_FLAGS+="-s "; fi
-  if ask_yn "xrdp: customise the login screen (-l)?" n; then XRDP_FLAGS+="-l "; fi
+  if ask_yn "xrdp: enable sound redirection (-s)?" "$([[ "$was" == *-s* ]] && echo y || echo n)"; then XRDP_FLAGS+="-s "; fi
+  if ask_yn "xrdp: customise the login screen (-l)?" "$([[ "$was" == *-l* ]] && echo y || echo n)"; then XRDP_FLAGS+="-l "; fi
   XRDP_FLAGS="${XRDP_FLAGS% }"
 }
 
@@ -1516,7 +1580,8 @@ show_help() {
  Files on the host:
    ${LOG_DIR}/                 logs and console screenshots (root only)
    ${IMAGE_CACHE_DIR}/${CLOUD_IMAGE_NAME}   cached cloud image
-   ${GH_CONF_DIR}/                 optional GitHub upload settings (root only)
+   ${GH_CONF_DIR}/                 saved defaults per flavor (no passwords) and
+                                    optional GitHub upload settings (root only)
 
  Environment:
    UBUNTU_VM_NO_TMUX=1    do not start inside tmux (LUBUNTU_VM_NO_TMUX=1 also works)
@@ -1597,6 +1662,10 @@ uninstall_files() {
       pvesm set local --content "$content" && rm -f "${GH_CONF_DIR}/snippets-enabled-on-local" && msg_ok "Snippets turned off on 'local'"
     fi
   fi
+  if compgen -G "${GH_CONF_DIR}/defaults-*" >/dev/null; then
+    ask_yn "Delete the saved per-flavor defaults ($(cd "$GH_CONF_DIR" && echo defaults-*))?" y \
+      && rm -f "${GH_CONF_DIR}"/defaults-* && msg_ok "Deleted saved defaults"
+  fi
   if [[ -s "${GH_CONF_DIR}/token" ]]; then
     ask_yn "Delete the GitHub upload settings and token (${GH_CONF_DIR})?" y && rm -f "${GH_CONF_DIR}/token" "${GH_CONF_DIR}/repo" && msg_ok "Deleted upload settings"
   fi
@@ -1670,13 +1739,22 @@ main() {
     ubuntu "Ubuntu (GNOME, about 2 GB more RAM in use; RDP through GNOME Remote Desktop)"
   set_flavor "$FLAVOR"
   [[ "$HN" != "lubuntu" ]] || HN="$FLAVOR"
+  load_defaults
 
   echo
-  echo " Default settings: q35, UEFI, VirtIO-GPU, 2 CPU cores, 30 GiB disk (cache none)"
-  echo " on ${STORAGE}, bridge ${BRG}. You pick the RAM size."
-  if ask_yn "Use the default settings? (n = advanced settings)" y; then
+  if [[ -n "$DEFAULTS_LOADED" ]]; then
+    echo " Defaults: your last ${DESKTOP_NAME} VM's settings ($(date -r "$DEFAULTS_LOADED" '+%F')):"
+  else
+    echo " Default settings:"
+  fi
+  echo " ${MACHINE_TYPE}, $([[ "$BIOS" == ovmf ]] && echo UEFI || echo SeaBIOS), ${DISPLAY_TYPE} display, ${CORE_COUNT} CPU cores (${CPU_TYPE}), ${RAM_SIZE} MiB RAM,"
+  echo " ${DISK_SIZE} GiB disk (cache ${DISK_CACHE}) on ${STORAGE}, bridge ${BRG}${VLAN}${MTU}, hostname ${HN}."
+  echo " Default mode asks only for the VM ID, the RAM size and the MAC address."
+  if ask_yn "Use these settings? (n = advanced settings)" "$([[ "$SETTINGS_MODE" == advanced ]] && echo n || echo y)"; then
+    SETTINGS_MODE="default"
     default_settings
   else
+    SETTINGS_MODE="advanced"
     advanced_settings
   fi
   post_install_settings
@@ -1695,6 +1773,7 @@ main() {
   echo -e " Apps:  Firefox from Mozilla ${FIREFOX_DEB}, remove snap ${REMOVE_SNAP}, Brave ${INSTALL_BRAVE}"
   echo
 
+  save_defaults
   create_vm
   if [[ "$START_VM" != "yes" ]]; then
     msg_ok "VM created but not started (as requested). cloud-init runs when you start it;"
