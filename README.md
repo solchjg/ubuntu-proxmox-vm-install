@@ -33,7 +33,7 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
 2. **Cloud image.** Downloads `ubuntu-26.04-server-cloudimg-amd64.img` into `/var/lib/vz/template/cache/` and verifies its SHA256. A cached copy is reused if it still matches the newest release; otherwise it is replaced.
 3. **Snippets storage.** cloud-init reads its config from a storage with the *snippets* content type. If no storage has it, the script offers to enable snippets on `local`.
 4. **Settings.** Plain terminal prompts: the default is shown in brackets and Enter keeps it. The first question is whether to create a new VM or modify an existing one (see below). For a new VM, first choose the desktop, **Lubuntu** (LXQt, the default), **Kubuntu** (KDE Plasma, about 2 GB more RAM in use) or **Ubuntu** (GNOME, about 2 GB more RAM in use), then *default* or *advanced*.
-   - Defaults: q35, UEFI, VirtIO-GPU display, 30 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Default mode asks for the VM ID (the next free one is preselected; type another to use it), the RAM size and whether to use a preset MAC address. After the first VM of a flavor, the defaults are that flavor's last settings (see [Saved defaults](#saved-defaults)).
+   - Defaults: q35, UEFI, VirtIO-GPU display, CPU type `host`, 40 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Default mode asks for the VM ID (the next free one is preselected; type another to use it), the RAM size and whether to use a preset MAC address. After the first VM of a flavor, the defaults are that flavor's last settings (see [Saved defaults](#saved-defaults)).
    - Advanced: VM ID, machine type, firmware, disk size, cache, storage, hostname, CPU model, cores, RAM, bridge, MAC, VLAN, MTU, display (VirtIO-GPU, Standard VGA or SPICE), keyboard, verbose mode and start VM.
    - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and three separate choices, all off by default: remove snap completely, replace only the Firefox snap, and install Brave.
 5. **Create and first boot.** Imports the cloud image as the VM disk, grows it to the chosen size and attaches a cloud-init drive. On first boot, cloud-init creates `sadmin` and installs `qemu-guest-agent` and `openssh-server`. The script prints a status line every 30 seconds until the guest agent answers, usually within 2 to 5 minutes. If nothing has happened after 15 minutes, it saves a screenshot and asks whether to keep waiting.
@@ -170,9 +170,16 @@ deployer from [`solchjg/claude-code-install-scripts`](https://github.com/solchjg
 installs Claude Code, Claude Desktop with Cowork, and the dev tools.
 
 - **When creating a VM**, answer yes to *Run the Claude Code deployer in the
-  VM when it's ready?* Cowork runs its own small VM, which needs nested
-  virtualization, so the script offers to set the CPU type to `host`. It
-  also warns if the VM has less than 8 GB of RAM or 40 GB of disk.
+  VM when it's ready?*
+
+The defaults suit Claude Code: CPU type `host`, because Cowork (in Claude
+Desktop) runs its own small VM and needs nested virtualization, and a 40 GB
+disk. If you pick another CPU type, less than 40 GB of disk or less than 8 GB
+of RAM, the script warns you; these only matter if you install Claude Code in
+the VM. If you choose to run the deployer with another CPU type, it offers to
+switch to `host`. CPU type `host` ties the VM to this host's CPU model, so
+live migration to a node with a different CPU won't work; choose
+`x86-64-v2-AES` if you need that and don't need Cowork.
 - **For an existing VM**, choose **Modify > rerun setup steps > Run the Claude
   Code deployer**.
 

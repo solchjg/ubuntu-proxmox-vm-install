@@ -75,7 +75,7 @@ BOLD=$'\033[1m'
 # Values filled in by the menus (defaults match the requested spec)
 VMID=""
 MACHINE_TYPE="q35"
-DISK_SIZE="30"            # GiB
+DISK_SIZE="40"            # GiB; Claude Code (deployer) wants about 40
 DISK_CACHE="none"
 STORAGE="local-lvm"
 HN="lubuntu"
@@ -88,7 +88,7 @@ RDP_KIND="xrdp"           # remote desktop: xrdp (c-nergy) or grd (GNOME Remote 
 OLD_LOG_DIR="/var/log/lubuntu-vm"          # names used before the rename to ubuntu-vm
 OLD_GH_CONF_DIR="/root/.config/lubuntu-vm"
 BIOS="ovmf"
-CPU_TYPE="x86-64-v2-AES"
+CPU_TYPE="host"           # host: Cowork in Claude Desktop needs nested virtualization
 CORE_COUNT="2"
 RAM_SIZE="8192"           # MiB
 BRG="vmbr0"
@@ -489,6 +489,24 @@ select_storage() {
   choose STORAGE "Storage for the VM disk:" "$def" "${args[@]}"
 }
 
+# Warn when the VM falls short of what the Claude Code deployer needs:
+# CPU type host (Cowork runs its own VM: nested virtualization), about 40 GB
+# of disk and 8 GB of RAM. Only warns; the VM works without Claude Code.
+claude_needs_warnings() {
+  local n=0
+  if [[ "$CPU_TYPE" != host ]]; then
+    msg_warn "CPU type ${CPU_TYPE}: Claude Desktop's Cowork won't run (it needs CPU type host for nested virtualization)."; n=1
+  fi
+  if ((DISK_SIZE < 40)); then
+    msg_warn "${DISK_SIZE} GiB disk: the Claude Code deployer wants about 40 GB (Claude Desktop, Cowork's VM and the dev tools)."; n=1
+  fi
+  if ((RAM_SIZE < 8192)); then
+    msg_warn "${RAM_SIZE} MiB RAM: the Claude Code deployer wants at least 8 GB."; n=1
+  fi
+  ((n == 0)) || echo "   These only matter if you install Claude Code in this VM."
+  return 0
+}
+
 default_settings() {
   ask_vmid
   # Fall back to the storage picker if local-lvm does not exist on this host.
@@ -498,6 +516,7 @@ default_settings() {
   done
   select_ram
   ask_mac
+  claude_needs_warnings
 }
 
 # True if MAC $1 is used by any VM or container in the cluster other than
@@ -572,7 +591,8 @@ advanced_settings() {
   select_storage
   ask HN "Hostname" "$HN"
   HN="$(echo "${HN,,}" | tr -d ' ')"
-  choose_value CPU_TYPE "CPU model:" "$CPU_TYPE" x86-64-v2-AES "x86-64-v2-AES (Proxmox default)" host "host (best performance)" kvm64 "kvm64 (most compatible)"
+  choose_value CPU_TYPE "CPU model:" "$CPU_TYPE" host "host (best performance; needed for Claude Desktop's Cowork)" \
+    x86-64-v2-AES "x86-64-v2-AES (Proxmox's default; allows live migration)" kvm64 "kvm64 (most compatible)"
   ask_number CORE_COUNT "CPU cores" "$CORE_COUNT" 1
   select_ram
   ask BRG "Bridge" "$BRG"
@@ -585,6 +605,7 @@ advanced_settings() {
   ask KEYBOARD "Console keyboard layout (blank = Proxmox default)" "$KEYBOARD"
   if ask_yn "Verbose mode (show command output)?" "$(yn "$VERBOSE")"; then VERBOSE="yes"; else VERBOSE="no"; fi
   if ask_yn "Start the VM and run the full setup when it is created?" "$(yn "$START_VM")"; then START_VM="yes"; else START_VM="no"; fi
+  claude_needs_warnings
   ask_yn "Ready to create the VM with these settings?" y || advanced_settings
 }
 
@@ -634,8 +655,7 @@ ask_deployer() {
     echo " Cowork (in Claude Desktop) runs its own small VM, which needs CPU type 'host' here."
     if ask_yn "Use CPU type host for this VM (currently ${CPU_TYPE})?" y; then CPU_TYPE="host"; fi
   fi
-  ((RAM_SIZE >= 8192)) || msg_warn "The deployer recommends at least 8 GB of RAM (this VM: ${RAM_SIZE} MiB)."
-  ((DISK_SIZE >= 40)) || msg_warn "The deployer recommends about 40 GB of disk (this VM: ${DISK_SIZE} GiB)."
+  claude_needs_warnings
 }
 
 # SSH key, PermitRootLogin and root password questions.
