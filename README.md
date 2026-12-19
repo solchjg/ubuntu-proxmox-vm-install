@@ -35,7 +35,7 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
 4. **Settings.** Plain terminal prompts: the default is shown in brackets and Enter keeps it. The first question is whether to create a new VM or modify an existing one (see below). For a new VM, first choose the desktop, **Lubuntu** (LXQt, the default), **Kubuntu** (KDE Plasma, about 2 GB more RAM in use) or **Ubuntu** (GNOME, about 2 GB more RAM in use), then *default* or *advanced*.
    - Defaults: q35, UEFI, VirtIO-GPU display, CPU type `host`, 40 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Default mode asks for the VM ID (the next free one is preselected; type another to use it), the RAM size and whether to use a preset MAC address. After the first VM of a flavor, the defaults are that flavor's last settings (see [Saved defaults](#saved-defaults)).
    - Advanced: VM ID, machine type, firmware, disk size, cache, storage, hostname, CPU model, cores, RAM, bridge, MAC, VLAN, MTU, display (VirtIO-GPU, Standard VGA or SPICE), keyboard, verbose mode and start VM.
-   - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and three separate choices, all off by default: remove snap completely, replace only the Firefox snap, and install Brave.
+   - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and separate choices, all off by default: remove snap completely, replace only the Firefox snap, install Brave, install KeePassXC and install RustConn.
 5. **Create and first boot.** Imports the cloud image as the VM disk, grows it to the chosen size and attaches a cloud-init drive. On first boot, cloud-init creates `sadmin` and installs `qemu-guest-agent` and `openssh-server`. The script prints a status line every 30 seconds until the guest agent answers, usually within 2 to 5 minutes. If nothing has happened after 15 minutes, it saves a screenshot and asks whether to keep waiting.
 6. **Post-install** (through `qm guest exec`, as root in the guest). Each step shows a live line with the elapsed time and the latest line of the guest's log, so you can see it's still working, plus its total time when it finishes:
    - install `ubuntu-desktop`, `lubuntu-desktop` or `kubuntu-desktop` (the same package set the ISO installs, about 1 to 3 GB of downloads) and make the graphical login the default. Kubuntu 26.04 logs in to Wayland only, so the Kubuntu flavor also installs `plasma-session-x11`, the X11 session xrdp needs
@@ -43,11 +43,14 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
    - OpenSSH: upload the key to sadmin (and to root if root login is on), add `PermitRootLogin yes` in `/etc/ssh/sshd_config.d/10-permit-root-login.conf` if you chose it, and set the root password if you gave one
    - remote desktop (RDP, port 3389). If this step fails, the script warns you and carries on.
      - Lubuntu and Kubuntu: download the newest `xrdp-installer-X.Y.zip` from c-nergy.be (1.6 is the fallback) and run it as sadmin. sadmin gets passwordless sudo only for this step, and it is removed afterwards.
+     - Lubuntu only: add `/etc/X11/Xsession.d/59ubuntu-vm-xrdp-lubuntu`, which sets `DESKTOP_SESSION=Lubuntu` in xrdp sessions. xrdp doesn't set it, and without it the session misses Lubuntu's settings in `/etc/xdg/xdg-Lubuntu`: the desktop icons are blank and the panel is LXQt's stock one. Console logins are unchanged.
      - Ubuntu: GNOME Remote Desktop in *remote login* mode (see [Ubuntu and remote desktop](#ubuntu-and-remote-desktop)). Ubuntu 26.04's GNOME runs on Wayland only, with no X11 session left for xrdp.
    - only if you chose it: replace the Firefox snap with Firefox from Mozilla's APT repository (`packages.mozilla.org`, pinned to priority 1000). An APT pin blocks Ubuntu's snap-installing `firefox` package from coming back.
    - only if you chose it: **remove snap completely.** Every snap is removed (in rounds, apps before the runtimes and bases they use), then snapd is stopped and purged, leftover snap mounts are unmounted, and `/snap`, `/var/snap`, `/var/lib/snapd`, `/var/cache/snapd` and each user's `~/snap` are deleted. An APT pin keeps snapd from coming back (`ubuntu-desktop` recommends it). On Ubuntu this also removes the App Center and the firmware updater. Choosing this also replaces Firefox as above, so there is still a browser.
    - only if you chose it: install Brave (`curl -fsS https://dl.brave.com/install.sh | sh`) and Brave Origin (the same script with `FLAVOR=origin`)
-   - if the browser or snap steps fail, the script warns you and carries on
+   - only if you chose it: install [KeePassXC](https://keepassxc.org/) from the Ubuntu archive (`apt install keepassxc`)
+   - only if you chose it: install [RustConn](https://github.com/totoshko88/RustConn), a GTK connection manager for SSH, RDP, VNC and more. It comes from the author's openSUSE Build Service APT repository for this Ubuntu release (`download.opensuse.org/repositories/home:/totoshko88:/rustconn/xUbuntu_26.04`), as RustConn's install guide gives it, with the key in `/etc/apt/keyrings/rustconn.gpg`. The deb is used rather than the Flatpak, which has been reported to fail on RDP connections inside its sandbox.
+   - if the browser, snap or app steps fail, the script warns you and carries on
 7. **Finalize.** Disables cloud-init, switches networking to NetworkManager (as on a normal desktop install), removes the cloud-init drive and the config snippet, reboots once and checks that the graphical login (SDDM, or GDM on Ubuntu) is running and SSH answers.
 8. **Snapshot.** Shuts the VM down and takes the snapshot `initial-install`.
 9. **Claude Code deployer** (only if you chose it). Starts the VM again and runs the Claude Code deployer in it, over SSH in the same window (see [Claude Code](#claude-code)). Then it offers the snapshot `claude-code`.
@@ -100,7 +103,7 @@ time, default or advanced mode, is preselected too.
 Saved: machine type, firmware, disk size, cache and storage, hostname, CPU
 model and cores, RAM, bridge, VLAN, MTU, display, keyboard, verbose mode,
 start VM, the SSH key answer (the file path or the public key), whether to run the Claude Code deployer, the xrdp
-options, and the Firefox, snap and Brave choices.
+options, and the Firefox, snap, Brave, KeePassXC and RustConn choices.
 
 Never saved: passwords, the VM ID, the MAC address, `PermitRootLogin` and the
 root password choice.
@@ -120,7 +123,7 @@ Run the script again and choose **Modify an existing VM**. It lists the VMs it c
 
 - change RAM, CPU cores, MAC address (same checks as above) or display. If the VM is running, the change applies after its next full stop and start.
 - grow the disk. It can't shrink, and the root partition grows on the next boot.
-- rerun setup steps through the guest agent: `nala upgrade`, SSH options and root password, change sadmin's password, set up remote desktop again, the Firefox, snap removal and Brave choices (asked again one by one), running the Claude Code deployer, remote desktop diagnostics (service state, whether port 3389 is listening, firewall and the service's recent log; it never shows the RDP password), or reinstall the VM's desktop package. The VM is started if needed.
+- rerun setup steps through the guest agent: `nala upgrade`, SSH options and root password, change sadmin's password, set up remote desktop again, the Firefox, snap removal, Brave, KeePassXC and RustConn choices (asked again one by one), on Lubuntu the fix for xrdp sessions with blank desktop icons, running the Claude Code deployer, remote desktop diagnostics (service state, whether port 3389 is listening, firewall and the service's recent log; it never shows the RDP password), or reinstall the VM's desktop package. The VM is started if needed.
 - roll back to a snapshot (asks for confirmation) or take a new one.
 
 The modify mode never offers to delete the VM.
@@ -175,9 +178,10 @@ installs Claude Code, Claude Desktop with Cowork, and the dev tools.
 The defaults suit Claude Code: CPU type `host`, because Cowork (in Claude
 Desktop) runs its own small VM and needs nested virtualization, and a 40 GB
 disk. If you pick another CPU type, less than 40 GB of disk or less than 8 GB
-of RAM, the script warns you; these only matter if you install Claude Code in
-the VM. If you choose to run the deployer with another CPU type, it offers to
-switch to `host`. CPU type `host` ties the VM to this host's CPU model, so
+of RAM, the script warns you, both after the settings and again on the final
+summary screen; these only matter if you install Claude Code in the VM. If you
+choose to run the deployer, it offers to switch to CPU type `host`, a 40 GiB
+disk and 8 GB of RAM where the settings fall short. CPU type `host` ties the VM to this host's CPU model, so
 live migration to a node with a different CPU won't work; choose
 `x86-64-v2-AES` if you need that and don't need Cowork.
 - **For an existing VM**, choose **Modify > rerun setup steps > Run the Claude
