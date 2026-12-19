@@ -75,7 +75,7 @@ BOLD=$'\033[1m'
 # Values filled in by the menus (defaults match the requested spec)
 VMID=""
 MACHINE_TYPE="q35"
-DISK_SIZE="30"            # GiB
+DISK_SIZE="40"            # GiB; Claude Code (deployer) wants about 40
 DISK_CACHE="none"
 STORAGE="local-lvm"
 HN="lubuntu"
@@ -88,7 +88,7 @@ RDP_KIND="xrdp"           # remote desktop: xrdp (c-nergy) or grd (GNOME Remote 
 OLD_LOG_DIR="/var/log/lubuntu-vm"          # names used before the rename to ubuntu-vm
 OLD_GH_CONF_DIR="/root/.config/lubuntu-vm"
 BIOS="ovmf"
-CPU_TYPE="x86-64-v2-AES"
+CPU_TYPE="host"           # host: Cowork in Claude Desktop needs nested virtualization
 CORE_COUNT="2"
 RAM_SIZE="8192"           # MiB
 BRG="vmbr0"
@@ -112,6 +112,9 @@ XRDP_FLAGS=""             # c-nergy switches: -s sound redirection, -l custom lo
 FIREFOX_DEB="no"          # replace the Firefox snap with Mozilla's .deb
 REMOVE_SNAP="no"          # remove every snap and snapd, and block snapd from coming back
 INSTALL_BRAVE="no"        # Brave + Brave Origin
+RUN_DEPLOYER="no"         # run the Claude Code deployer in the VM at the end (over SSH)
+DEPLOYER_REPO="https://github.com/solchjg/claude-code-install-scripts.git"
+DEPLOYER_SCRIPT="Claude_Code_Lubuntu_Deployer.sh"
 SSH_KEY_SOURCE=""         # what was typed for the SSH key (a file path or the key); saved as a default
 SETTINGS_MODE="default"   # default or advanced; saved as a default
 DEFAULTS_LOADED=""        # path of the saved defaults in use, if any
@@ -419,7 +422,7 @@ yn() { [[ "$1" == yes ]] && echo y || echo n; }
 # -----------------------------------------------------------------------------
 SAVED_KEYS=(SETTINGS_MODE MACHINE_TYPE BIOS DISK_SIZE DISK_CACHE STORAGE HN CPU_TYPE CORE_COUNT
   RAM_SIZE BRG VLAN MTU DISPLAY_TYPE KEYBOARD VERBOSE START_VM SSH_KEY_SOURCE XRDP_FLAGS
-  FIREFOX_DEB REMOVE_SNAP INSTALL_BRAVE)
+  FIREFOX_DEB REMOVE_SNAP INSTALL_BRAVE RUN_DEPLOYER)
 
 defaults_file() { echo "${GH_CONF_DIR}/defaults-${1:-$FLAVOR}"; }
 
@@ -486,12 +489,34 @@ select_storage() {
   choose STORAGE "Storage for the VM disk:" "$def" "${args[@]}"
 }
 
+# Warn when the VM falls short of what the Claude Code deployer needs:
+# CPU type host (Cowork runs its own VM: nested virtualization), about 40 GB
+# of disk and 8 GB of RAM. Only warns; the VM works without Claude Code.
+claude_needs_warnings() {
+  local n=0
+  if [[ "$CPU_TYPE" != host ]]; then
+    msg_warn "CPU type ${CPU_TYPE}: Claude Desktop's Cowork won't run (it needs CPU type host for nested virtualization)."; n=1
+  fi
+  if ((DISK_SIZE < 40)); then
+    msg_warn "${DISK_SIZE} GiB disk: the Claude Code deployer wants about 40 GB (Claude Desktop, Cowork's VM and the dev tools)."; n=1
+  fi
+  if ((RAM_SIZE < 8192)); then
+    msg_warn "${RAM_SIZE} MiB RAM: the Claude Code deployer wants at least 8 GB."; n=1
+  fi
+  ((n == 0)) || echo "   These only matter if you install Claude Code in this VM."
+  return 0
+}
+
 default_settings() {
   ask_vmid
   # Fall back to the storage picker if local-lvm does not exist on this host.
   pvesm status -storage "$STORAGE" >/dev/null 2>&1 || select_storage
+  while ! ip link show "$BRG" >/dev/null 2>&1; do
+    ask BRG "Bridge ${BRG} does not exist on this host; bridge to use" "vmbr0"
+  done
   select_ram
   ask_mac
+  claude_needs_warnings
 }
 
 # True if MAC $1 is used by any VM or container in the cluster other than
@@ -566,7 +591,8 @@ advanced_settings() {
   select_storage
   ask HN "Hostname" "$HN"
   HN="$(echo "${HN,,}" | tr -d ' ')"
-  choose_value CPU_TYPE "CPU model:" "$CPU_TYPE" x86-64-v2-AES "x86-64-v2-AES (Proxmox default)" host "host (best performance)" kvm64 "kvm64 (most compatible)"
+  choose_value CPU_TYPE "CPU model:" "$CPU_TYPE" host "host (best performance; needed for Claude Desktop's Cowork)" \
+    x86-64-v2-AES "x86-64-v2-AES (Proxmox's default; allows live migration)" kvm64 "kvm64 (most compatible)"
   ask_number CORE_COUNT "CPU cores" "$CORE_COUNT" 1
   select_ram
   ask BRG "Bridge" "$BRG"
@@ -579,6 +605,7 @@ advanced_settings() {
   ask KEYBOARD "Console keyboard layout (blank = Proxmox default)" "$KEYBOARD"
   if ask_yn "Verbose mode (show command output)?" "$(yn "$VERBOSE")"; then VERBOSE="yes"; else VERBOSE="no"; fi
   if ask_yn "Start the VM and run the full setup when it is created?" "$(yn "$START_VM")"; then START_VM="yes"; else START_VM="no"; fi
+  claude_needs_warnings
   ask_yn "Ready to create the VM with these settings?" y || advanced_settings
 }
 
@@ -610,13 +637,34 @@ post_install_settings() {
   VM_PASSWORD="$PASSWORD_RESULT"
   ask_ssh_and_root
   ask_xrdp_and_browsers
+  ask_deployer
+}
+
+# Whether to run the Claude Code deployer (claude-code-install-scripts) in
+# the VM once it's built. It asks its own questions, so it runs over SSH
+# in this terminal. Cowork, in Claude Desktop, needs nested virtualization,
+# which needs CPU type host.
+ask_deployer() {
+  echo " The Claude Code deployer sets up Claude Code, Claude Desktop and the dev tools in"
+  echo " the VM. It runs at the end, over SSH in this window, and asks its own questions."
+  if ! ask_yn "Run the Claude Code deployer in the VM when it's ready?" "$(yn "$RUN_DEPLOYER")"; then
+    RUN_DEPLOYER="no"; return 0
+  fi
+  RUN_DEPLOYER="yes"
+  if [[ "$CPU_TYPE" != host ]]; then
+    echo " Cowork (in Claude Desktop) runs its own small VM, which needs CPU type 'host' here."
+    if ask_yn "Use CPU type host for this VM (currently ${CPU_TYPE})?" y; then CPU_TYPE="host"; fi
+  fi
+  claude_needs_warnings
 }
 
 # SSH key, PermitRootLogin and root password questions.
 ask_ssh_and_root() {
   # Optional public key: a file path on this host, or the key pasted in.
   local key default_key
-  default_key="${SSH_KEY_SOURCE:-$(ls /root/.ssh/id_*.pub 2>/dev/null | head -n1 || true)}"
+  # The saved answer if there is one (even blank = skip), else the host's first key.
+  if [[ -n "$DEFAULTS_LOADED" ]]; then default_key="$SSH_KEY_SOURCE"
+  else default_key="$(ls /root/.ssh/id_*.pub 2>/dev/null | head -n1 || true)"; fi
   ask key "SSH public key file or pasted key (blank = skip)" "$default_key"
   SSH_KEY_SOURCE="$key"
   if [[ -n "$key" && -f "$key" ]]; then
@@ -1253,11 +1301,16 @@ EOF
 }
 
 # Show the VM's IPv4 address and check that SSH answers.
+# The VM's first IPv4 address, from the guest agent (empty if unknown).
+vm_ipv4() {
+  qm guest cmd "$VMID" network-get-interfaces 2>/dev/null \
+    | perl -MJSON -0777 -ne 'for my $i (@{decode_json($_)}) { next if $i->{name} eq "lo";
+        for my $a (@{$i->{"ip-addresses"} || []}) { if ($a->{"ip-address-type"} eq "ipv4") { print $a->{"ip-address"}; exit } } }' || true
+}
+
 check_ssh() {
   local ip
-  ip="$(qm guest cmd "$VMID" network-get-interfaces 2>/dev/null \
-    | perl -MJSON -0777 -ne 'for my $i (@{decode_json($_)}) { next if $i->{name} eq "lo";
-        for my $a (@{$i->{"ip-addresses"} || []}) { if ($a->{"ip-address-type"} eq "ipv4") { print $a->{"ip-address"}; exit } } }')" || true
+  ip="$(vm_ipv4)"
   if [[ -z "$ip" ]]; then
     msg_warn "Could not read the VM's IP address from the guest agent."
     return 0
@@ -1305,6 +1358,52 @@ EOF
   then
     msg_warn "Nothing listens on port 3389. Run the script again: Modify > rerun setup steps > Remote desktop diagnostics."
   fi
+}
+
+# Run the Claude Code deployer in the VM: fetch it with the guest agent, then
+# run it over SSH with a terminal, since it asks questions (hostname, the
+# Claude user, passwords...). Typing goes to the VM; hidden answers stay
+# hidden. Afterwards, offer a snapshot.
+run_claude_deployer() {
+  local ip rc=0 known="${GH_CONF_DIR}/known_hosts" snap
+  ensure_running || return 1
+  for _ in $(seq 1 30); do ip="$(vm_ipv4)"; [[ -n "$ip" ]] && break; sleep 2; done
+  if [[ -z "$ip" ]]; then msg_error "Could not read the VM's IP address; can't start the deployer."; return 1; fi
+  guest_run "Fetching the Claude Code deployer" <<EOF || return 1
+set -e
+exec > >(tee -a ${GUEST_LOG}) 2>&1
+command -v git >/dev/null || apt-get install -y git
+D=/home/${VM_USER}/claude-code-install-scripts
+if [ -d "\$D/.git" ]; then
+  sudo -u ${VM_USER} git -C "\$D" pull --ff-only
+else
+  sudo -u ${VM_USER} git clone ${DEPLOYER_REPO} "\$D"
+fi
+EOF
+  for _ in $(seq 1 30); do timeout 3 bash -c "</dev/tcp/${ip}/22" 2>/dev/null && break; sleep 2; done
+  echo
+  echo " ${BOLD}Claude Code deployer${CL}: connecting to ${VM_USER}@${ip} over SSH."
+  echo " Enter ${VM_USER}'s password if SSH asks for it, and again for sudo. Then answer"
+  echo " the deployer's questions. When it ends, you come back here."
+  echo
+  ( umask 077; mkdir -p "$GH_CONF_DIR" )
+  ssh -t -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known" "${VM_USER}@${ip}" \
+    "sudo bash ~/claude-code-install-scripts/${DEPLOYER_SCRIPT}" || rc=$?
+  echo
+  if ((rc == 0)); then
+    msg_ok "The Claude Code deployer finished"
+  else
+    msg_warn "The deployer ended with exit code ${rc} (or the VM rebooted). Rerun it with Modify > rerun setup steps."
+  fi
+  snap="claude-code"
+  qm listsnapshot "$VMID" 2>/dev/null | grep -q -- "-> ${snap} \| ${snap} " && snap="claude-code-$(date +%Y%m%d-%H%M)"
+  if ask_yn "Shut the VM down and take the snapshot '${snap}'?" y; then
+    qm shutdown "$VMID" --timeout 180 >/dev/null 2>&1 || { msg_warn "Clean shutdown timed out; forcing stop."; qm stop "$VMID" >/dev/null; }
+    if qm snapshot "$VMID" "$snap" --description "After the Claude Code deployer, $(date '+%F %T')" >/dev/null; then
+      msg_ok "Snapshot '${snap}' created"
+    fi
+  fi
+  return 0
 }
 
 # -----------------------------------------------------------------------------
@@ -1433,13 +1532,14 @@ rerun_steps() {
   ensure_running || return 0
   while true; do
     echo
-    choose step "Run which setup step on VM ${VMID}?" 8 \
+    choose step "Run which setup step on VM ${VMID}?" 9 \
       upgrade "Update packages (nala upgrade)" \
       ssh "SSH options and root password (asks again)" \
       password "Change ${VM_USER}'s password" \
       xrdp "Set up remote desktop again ($([[ "$RDP_KIND" == grd ]] && echo "GNOME Remote Desktop" || echo xrdp))" \
       browsers "Firefox from Mozilla, remove snap completely, Brave + Brave Origin (asks each)" \
       rdpcheck "Remote desktop diagnostics (status, port 3389, recent log)" \
+      claude "Run the Claude Code deployer (interactive, over SSH)" \
       desktop "Reinstall ${DESKTOP_PKG}" \
       back "Back"
     case "$step" in
@@ -1475,6 +1575,7 @@ EOF
         fi ;;
       browsers) ask_snap_and_browsers; install_browsers ;;
       rdpcheck) check_rdp ;;
+      claude) run_claude_deployer || true ;;
       desktop) install_desktop || true ;;
       back) return 0 ;;
     esac
@@ -1770,7 +1871,7 @@ main() {
   else
     echo -e " xrdp:  flags '${XRDP_FLAGS:-none}'   Display: ${DISPLAY_TYPE}"
   fi
-  echo -e " Apps:  Firefox from Mozilla ${FIREFOX_DEB}, remove snap ${REMOVE_SNAP}, Brave ${INSTALL_BRAVE}"
+  echo -e " Apps:  Firefox from Mozilla ${FIREFOX_DEB}, remove snap ${REMOVE_SNAP}, Brave ${INSTALL_BRAVE}, Claude Code deployer ${RUN_DEPLOYER}"
   echo
 
   save_defaults
@@ -1792,6 +1893,10 @@ main() {
   [[ -z "${VM_IP:-}" ]] || echo -e "   Start it, then connect with ${BL}ssh ${VM_USER}@${VM_IP}${CL} or RDP to ${BL}${VM_IP}:3389${CL}"
   if [[ "$PERMIT_ROOT" == "yes" ]]; then
     msg_warn "Reminder: PermitRootLogin yes is enabled. Keep this VM on a trusted network."
+  fi
+  if [[ "$RUN_DEPLOYER" == yes ]]; then
+    VM_CREATED="no"   # the VM is finished: never offer to delete it from here on
+    run_claude_deployer || msg_warn "The Claude Code deployer did not run. Rerun it with Modify > rerun setup steps."
   fi
   offer_upload
   echo "   Log file: ${LOG_FILE}"

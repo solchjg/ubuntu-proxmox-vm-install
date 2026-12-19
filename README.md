@@ -33,7 +33,7 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
 2. **Cloud image.** Downloads `ubuntu-26.04-server-cloudimg-amd64.img` into `/var/lib/vz/template/cache/` and verifies its SHA256. A cached copy is reused if it still matches the newest release; otherwise it is replaced.
 3. **Snippets storage.** cloud-init reads its config from a storage with the *snippets* content type. If no storage has it, the script offers to enable snippets on `local`.
 4. **Settings.** Plain terminal prompts: the default is shown in brackets and Enter keeps it. The first question is whether to create a new VM or modify an existing one (see below). For a new VM, first choose the desktop, **Lubuntu** (LXQt, the default), **Kubuntu** (KDE Plasma, about 2 GB more RAM in use) or **Ubuntu** (GNOME, about 2 GB more RAM in use), then *default* or *advanced*.
-   - Defaults: q35, UEFI, VirtIO-GPU display, 30 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Default mode asks for the VM ID (the next free one is preselected; type another to use it), the RAM size and whether to use a preset MAC address. After the first VM of a flavor, the defaults are that flavor's last settings (see [Saved defaults](#saved-defaults)).
+   - Defaults: q35, UEFI, VirtIO-GPU display, CPU type `host`, 40 GiB disk on `local-lvm`, cache none, 2 cores, `vmbr0`, and RAM picked from 4/8/12/16 GB or custom (8 GB preselected). Default mode asks for the VM ID (the next free one is preselected; type another to use it), the RAM size and whether to use a preset MAC address. After the first VM of a flavor, the defaults are that flavor's last settings (see [Saved defaults](#saved-defaults)).
    - Advanced: VM ID, machine type, firmware, disk size, cache, storage, hostname, CPU model, cores, RAM, bridge, MAC, VLAN, MTU, display (VirtIO-GPU, Standard VGA or SPICE), keyboard, verbose mode and start VM.
    - Then: the password for `sadmin`, an optional SSH public key (a file path or the pasted key), optional `PermitRootLogin yes` (with a security warning), an optional root password (asked twice, and it must be different from sadmin's), xrdp options on Lubuntu and Kubuntu (sound redirection `-s`, off by default; custom login screen `-l`), and three separate choices, all off by default: remove snap completely, replace only the Firefox snap, and install Brave.
 5. **Create and first boot.** Imports the cloud image as the VM disk, grows it to the chosen size and attaches a cloud-init drive. On first boot, cloud-init creates `sadmin` and installs `qemu-guest-agent` and `openssh-server`. The script prints a status line every 30 seconds until the guest agent answers, usually within 2 to 5 minutes. If nothing has happened after 15 minutes, it saves a screenshot and asks whether to keep waiting.
@@ -50,6 +50,7 @@ The script starts with a menu: **Create a new Ubuntu, Lubuntu or Kubuntu VM**, *
    - if the browser or snap steps fail, the script warns you and carries on
 7. **Finalize.** Disables cloud-init, switches networking to NetworkManager (as on a normal desktop install), removes the cloud-init drive and the config snippet, reboots once and checks that the graphical login (SDDM, or GDM on Ubuntu) is running and SSH answers.
 8. **Snapshot.** Shuts the VM down and takes the snapshot `initial-install`.
+9. **Claude Code deployer** (only if you chose it). Starts the VM again and runs the Claude Code deployer in it, over SSH in the same window (see [Claude Code](#claude-code)). Then it offers the snapshot `claude-code`.
 
 ## Ubuntu and remote desktop
 
@@ -98,7 +99,7 @@ time, default or advanced mode, is preselected too.
 
 Saved: machine type, firmware, disk size, cache and storage, hostname, CPU
 model and cores, RAM, bridge, VLAN, MTU, display, keyboard, verbose mode,
-start VM, the SSH key answer (the file path or the public key), the xrdp
+start VM, the SSH key answer (the file path or the public key), whether to run the Claude Code deployer, the xrdp
 options, and the Firefox, snap and Brave choices.
 
 Never saved: passwords, the VM ID, the MAC address, `PermitRootLogin` and the
@@ -119,7 +120,7 @@ Run the script again and choose **Modify an existing VM**. It lists the VMs it c
 
 - change RAM, CPU cores, MAC address (same checks as above) or display. If the VM is running, the change applies after its next full stop and start.
 - grow the disk. It can't shrink, and the root partition grows on the next boot.
-- rerun setup steps through the guest agent: `nala upgrade`, SSH options and root password, change sadmin's password, set up remote desktop again, the Firefox, snap removal and Brave choices (asked again one by one), remote desktop diagnostics (service state, whether port 3389 is listening, firewall and the service's recent log; it never shows the RDP password), or reinstall the VM's desktop package. The VM is started if needed.
+- rerun setup steps through the guest agent: `nala upgrade`, SSH options and root password, change sadmin's password, set up remote desktop again, the Firefox, snap removal and Brave choices (asked again one by one), running the Claude Code deployer, remote desktop diagnostics (service state, whether port 3389 is listening, firewall and the service's recent log; it never shows the RDP password), or reinstall the VM's desktop package. The VM is started if needed.
 - roll back to a snapshot (asks for confirmation) or take a new one.
 
 The modify mode never offers to delete the VM.
@@ -161,8 +162,39 @@ Ctrl+C, or answering *n* when asked to keep waiting, asks `Delete VM <id> and al
 - The RDP password for GNOME Remote Desktop (Ubuntu) is passed to `grdctl` on its stdin, inside the guest. The script then checks that the credentials were really stored; where the stdin form stores nothing (seen on Ubuntu 26.04, where every client then got "Credentials are not set"), it passes them as `grdctl` arguments instead, so for that moment they are visible in the guest's process list.
 - If you choose not to start the VM, cloud-init still runs when you start it later, but the desktop, nala, SSH and remote desktop steps are skipped.
 
-## Next step: Claude Code
+## Claude Code
 
-To turn the new VM into a Claude Code development box, run the Lubuntu
-deployer (it also runs on Ubuntu and Kubuntu, with a warning that the desktop isn't LXQt) from [`solchjg/claude-code-install-scripts`](https://github.com/solchjg/claude-code-install-scripts)
-inside it (`sudo bash Claude_Code_Lubuntu_Deployer.sh`).
+The script can turn the new VM into a Claude Code development box with the
+deployer from [`solchjg/claude-code-install-scripts`](https://github.com/solchjg/claude-code-install-scripts)
+(`Claude_Code_Lubuntu_Deployer.sh`, which also runs on Ubuntu and Kubuntu). It
+installs Claude Code, Claude Desktop with Cowork, and the dev tools.
+
+- **When creating a VM**, answer yes to *Run the Claude Code deployer in the
+  VM when it's ready?*
+
+The defaults suit Claude Code: CPU type `host`, because Cowork (in Claude
+Desktop) runs its own small VM and needs nested virtualization, and a 40 GB
+disk. If you pick another CPU type, less than 40 GB of disk or less than 8 GB
+of RAM, the script warns you; these only matter if you install Claude Code in
+the VM. If you choose to run the deployer with another CPU type, it offers to
+switch to `host`. CPU type `host` ties the VM to this host's CPU model, so
+live migration to a node with a different CPU won't work; choose
+`x86-64-v2-AES` if you need that and don't need Cowork.
+- **For an existing VM**, choose **Modify > rerun setup steps > Run the Claude
+  Code deployer**.
+
+The deployer asks its own questions (hostname, the Claude user, passwords),
+so the script runs it over SSH with a terminal, in the same window:
+
+1. The guest agent clones (or updates) the deployer into
+   `~sadmin/claude-code-install-scripts`.
+2. The script connects with `ssh -t sadmin@<VM address>` and runs
+   `sudo bash ~/claude-code-install-scripts/Claude_Code_Lubuntu_Deployer.sh`.
+   Enter sadmin's password if SSH asks (no key), and again for sudo.
+3. When the deployer ends, the script offers to shut the VM down and take the
+   snapshot `claude-code` (with a date added if that name is taken).
+
+The VM's SSH host key is kept in `/root/.config/ubuntu-vm/known_hosts`, so
+root's own `known_hosts` is left alone. Answers you type with echo off (the
+passwords) are not shown and so never reach the script's log; the rest of the
+deployer's output is logged like everything else.
