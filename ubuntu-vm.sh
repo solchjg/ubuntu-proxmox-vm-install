@@ -112,6 +112,8 @@ XRDP_FLAGS=""             # c-nergy switches: -s sound redirection, -l custom lo
 FIREFOX_DEB="no"          # replace the Firefox snap with Mozilla's .deb
 REMOVE_SNAP="no"          # remove every snap and snapd, and block snapd from coming back
 INSTALL_BRAVE="no"        # Brave + Brave Origin
+INSTALL_KEEPASSXC="no"    # KeePassXC password manager (Ubuntu archive)
+INSTALL_RUSTCONN="no"     # RustConn connection manager (its openSUSE Build Service APT repository)
 RUN_DEPLOYER="no"         # run the Claude Code deployer in the VM at the end (over SSH)
 DEPLOYER_REPO="https://github.com/solchjg/claude-code-install-scripts.git"
 DEPLOYER_SCRIPT="Claude_Code_Lubuntu_Deployer.sh"
@@ -422,7 +424,7 @@ yn() { [[ "$1" == yes ]] && echo y || echo n; }
 # -----------------------------------------------------------------------------
 SAVED_KEYS=(SETTINGS_MODE MACHINE_TYPE BIOS DISK_SIZE DISK_CACHE STORAGE HN CPU_TYPE CORE_COUNT
   RAM_SIZE BRG VLAN MTU DISPLAY_TYPE KEYBOARD VERBOSE START_VM SSH_KEY_SOURCE XRDP_FLAGS
-  FIREFOX_DEB REMOVE_SNAP INSTALL_BRAVE RUN_DEPLOYER)
+  FIREFOX_DEB REMOVE_SNAP INSTALL_BRAVE INSTALL_KEEPASSXC INSTALL_RUSTCONN RUN_DEPLOYER)
 
 defaults_file() { echo "${GH_CONF_DIR}/defaults-${1:-$FLAVOR}"; }
 
@@ -655,6 +657,12 @@ ask_deployer() {
     echo " Cowork (in Claude Desktop) runs its own small VM, which needs CPU type 'host' here."
     if ask_yn "Use CPU type host for this VM (currently ${CPU_TYPE})?" y; then CPU_TYPE="host"; fi
   fi
+  if ((DISK_SIZE < 40)); then
+    if ask_yn "The deployer wants about 40 GB of disk. Use 40 GiB (currently ${DISK_SIZE})?" y; then DISK_SIZE="40"; fi
+  fi
+  if ((RAM_SIZE < 8192)); then
+    if ask_yn "The deployer wants at least 8 GB of RAM. Use 8192 MiB (currently ${RAM_SIZE})?" y; then RAM_SIZE="8192"; fi
+  fi
   claude_needs_warnings
 }
 
@@ -700,11 +708,13 @@ ask_xrdp_and_browsers() {
   ask_snap_and_browsers
 }
 
-# Three separate choices: Firefox from Mozilla, snap removed entirely, Brave.
+# Separate choices: Firefox from Mozilla, snap removed entirely, Brave,
+# KeePassXC and RustConn.
 # Removing snap removes the Firefox snap too, so it brings Mozilla's Firefox.
 ask_snap_and_browsers() {
   local was_ff="$FIREFOX_DEB" was_snap="$REMOVE_SNAP" was_brave="$INSTALL_BRAVE"
-  FIREFOX_DEB="no"; REMOVE_SNAP="no"; INSTALL_BRAVE="no"
+  local was_kp="$INSTALL_KEEPASSXC" was_rc="$INSTALL_RUSTCONN"
+  FIREFOX_DEB="no"; REMOVE_SNAP="no"; INSTALL_BRAVE="no"; INSTALL_KEEPASSXC="no"; INSTALL_RUSTCONN="no"
   echo " Snap removal takes out every snap and snapd itself, and blocks snapd from coming back."
   [[ "$FLAVOR" != ubuntu ]] || echo " On Ubuntu that includes the App Center and the firmware updater."
   if ask_yn "Remove snap completely (Firefox then comes from Mozilla's APT repository)?" "$(yn "$was_snap")"; then
@@ -713,6 +723,8 @@ ask_snap_and_browsers() {
     FIREFOX_DEB="yes"
   fi
   if ask_yn "Install Brave + Brave Origin?" "$(yn "$was_brave")"; then INSTALL_BRAVE="yes"; fi
+  if ask_yn "Install KeePassXC (password manager, from the Ubuntu archive)?" "$(yn "$was_kp")"; then INSTALL_KEEPASSXC="yes"; fi
+  if ask_yn "Install RustConn (SSH/RDP/VNC connection manager, from its own APT repository)?" "$(yn "$was_rc")"; then INSTALL_RUSTCONN="yes"; fi
 }
 
 # xrdp flags on Lubuntu and Kubuntu. GNOME Remote Desktop (Ubuntu) has none to ask.
@@ -969,7 +981,7 @@ post_install() {
   install_browsers
 }
 
-# Firefox, snap and Brave, as chosen. Firefox goes first: removing snap would
+# Firefox, snap, Brave, KeePassXC and RustConn, as chosen. Firefox goes first: removing snap would
 # otherwise leave no browser.
 install_browsers() {
   if [[ "$FIREFOX_DEB" == yes ]]; then
@@ -980,6 +992,12 @@ install_browsers() {
   fi
   if [[ "$INSTALL_BRAVE" == yes ]]; then
     install_brave || msg_warn "Brave install failed; see ${GUEST_LOG} in the VM. Continuing."
+  fi
+  if [[ "$INSTALL_KEEPASSXC" == yes ]]; then
+    install_keepassxc || msg_warn "KeePassXC install failed; see ${GUEST_LOG} in the VM. Continuing."
+  fi
+  if [[ "$INSTALL_RUSTCONN" == yes ]]; then
+    install_rustconn || msg_warn "RustConn install failed; see ${GUEST_LOG} in the VM. Continuing."
   fi
   return 0
 }
@@ -1211,6 +1229,27 @@ chmod +x "\$SCRIPT"
 sudo -u "\$VM_USER" -H env XDG_CURRENT_DESKTOP=${XDG_DESKTOP} bash "./\$SCRIPT" \$FLAGS </dev/null
 systemctl enable xrdp
 EOF
+  [[ "$FLAVOR" != lubuntu ]] || fix_lubuntu_xrdp_session
+}
+
+# xrdp sessions start without DESKTOP_SESSION, so Xsession's
+# 60x11-common_xdg_path never adds /etc/xdg/xdg-Lubuntu: no Papirus icon
+# theme (blank desktop icons) and LXQt's stock panel. Set it for xrdp
+# sessions only (xrdp sets XRDP_SESSION); the console login is untouched.
+fix_lubuntu_xrdp_session() {
+  guest_run "Giving xrdp sessions Lubuntu's settings (icons, panel)" <<'EOF'
+set -e
+cat >/etc/X11/Xsession.d/59ubuntu-vm-xrdp-lubuntu <<'XS'
+# Written by ubuntu-vm.sh. xrdp sessions don't set DESKTOP_SESSION, so
+# 60x11-common_xdg_path would skip /etc/xdg/xdg-Lubuntu (icon theme, panel).
+if [ -n "$XRDP_SESSION" ]; then
+  DESKTOP_SESSION=Lubuntu
+  XDG_SESSION_DESKTOP=Lubuntu
+  export DESKTOP_SESSION XDG_SESSION_DESKTOP
+fi
+XS
+chmod 644 /etc/X11/Xsession.d/59ubuntu-vm-xrdp-lubuntu
+EOF
 }
 
 # Remove the Firefox snap and snapd, and install Firefox from Mozilla's own
@@ -1297,6 +1336,33 @@ EOF
 set -e
 exec > >(tee -a ${GUEST_LOG}) 2>&1
 curl -fsS https://dl.brave.com/install.sh | FLAVOR=origin sh
+EOF
+}
+
+install_keepassxc() {
+  guest_run "Installing KeePassXC" <<EOF
+set -e
+exec > >(tee -a ${GUEST_LOG}) 2>&1
+apt-get update
+apt-get install -y keepassxc
+EOF
+}
+
+# RustConn's deb comes from the author's openSUSE Build Service repository
+# (the one its install guide gives for Ubuntu). The deb, unlike the Flatpak,
+# has no sandbox in the way of RDP connections.
+install_rustconn() {
+  guest_run "Installing RustConn" <<EOF
+set -e
+exec > >(tee -a ${GUEST_LOG}) 2>&1
+. /etc/os-release
+REPO="https://download.opensuse.org/repositories/home:/totoshko88:/rustconn/xUbuntu_\${VERSION_ID}"
+apt-get install -y curl gnupg
+install -d -m 755 /etc/apt/keyrings
+curl -fsSL "\${REPO}/Release.key" | gpg --dearmor --yes -o /etc/apt/keyrings/rustconn.gpg
+echo "deb [signed-by=/etc/apt/keyrings/rustconn.gpg] \${REPO}/ /" >/etc/apt/sources.list.d/rustconn.list
+apt-get update
+apt-get install -y rustconn
 EOF
 }
 
@@ -1532,12 +1598,13 @@ rerun_steps() {
   ensure_running || return 0
   while true; do
     echo
-    choose step "Run which setup step on VM ${VMID}?" 9 \
+    choose step "Run which setup step on VM ${VMID}?" 10 \
       upgrade "Update packages (nala upgrade)" \
       ssh "SSH options and root password (asks again)" \
       password "Change ${VM_USER}'s password" \
+      lxqtfix "Lubuntu: fix xrdp sessions with blank desktop icons" \
       xrdp "Set up remote desktop again ($([[ "$RDP_KIND" == grd ]] && echo "GNOME Remote Desktop" || echo xrdp))" \
-      browsers "Firefox from Mozilla, remove snap completely, Brave + Brave Origin (asks each)" \
+      browsers "Apps: Firefox from Mozilla, remove snap, Brave, KeePassXC, RustConn (asks each)" \
       rdpcheck "Remote desktop diagnostics (status, port 3389, recent log)" \
       claude "Run the Claude Code deployer (interactive, over SSH)" \
       desktop "Reinstall ${DESKTOP_PKG}" \
@@ -1575,6 +1642,9 @@ EOF
         fi ;;
       browsers) ask_snap_and_browsers; install_browsers ;;
       rdpcheck) check_rdp ;;
+      lxqtfix)
+        if [[ "$FLAVOR" == lubuntu ]]; then fix_lubuntu_xrdp_session || true
+        else msg_warn "Only Lubuntu VMs need this."; fi ;;
       claude) run_claude_deployer || true ;;
       desktop) install_desktop || true ;;
       back) return 0 ;;
@@ -1871,7 +1941,10 @@ main() {
   else
     echo -e " xrdp:  flags '${XRDP_FLAGS:-none}'   Display: ${DISPLAY_TYPE}"
   fi
-  echo -e " Apps:  Firefox from Mozilla ${FIREFOX_DEB}, remove snap ${REMOVE_SNAP}, Brave ${INSTALL_BRAVE}, Claude Code deployer ${RUN_DEPLOYER}"
+  echo -e " Apps:  Firefox from Mozilla ${FIREFOX_DEB}, remove snap ${REMOVE_SNAP}, Brave ${INSTALL_BRAVE},"
+  echo -e "        KeePassXC ${INSTALL_KEEPASSXC}, RustConn ${INSTALL_RUSTCONN}, Claude Code deployer ${RUN_DEPLOYER}"
+  # Repeated here: the earlier warnings scroll away before this screen.
+  claude_needs_warnings
   echo
 
   save_defaults
